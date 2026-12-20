@@ -1,0 +1,82 @@
+name: Build OpenWrt Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.version }} (${{ matrix.format }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '25.12.6'
+            arch: x86_64
+            format: apk
+          - version: '24.10.8'
+            arch: x86_64
+            format: ipk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare package feed
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/feed/luci-app-sicnu-login"
+          cp -a Makefile root htdocs "$GITHUB_WORKSPACE/feed/luci-app-sicnu-login/"
+
+      - name: Build with OpenWrt SDK
+        uses: openwrt/gh-action-sdk@v9
+        env:
+          ARCH: ${{ matrix.arch }}-${{ matrix.version }}
+          FEED_DIR: ${{ github.workspace }}/feed
+          FEEDNAME: packages_ci
+          PACKAGES: luci-app-sicnu-login
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+          V: s
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-sicnu-login-${{ matrix.version }}-${{ matrix.format }}
+          path: |
+            bin/packages/**/*.apk
+            bin/packages/**/*.ipk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List packages
+        run: find dist -type f -ls
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.apk
+            dist/*.ipk
+          generate_release_notes: true

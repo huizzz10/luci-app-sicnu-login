@@ -1,0 +1,26 @@
+{
+	"luci-app-sicnu-login": {
+		"description": "Grant access to SICNU Suining campus network auto login",
+		"read": {
+			"uci": [ "luci-app-sicnu-login" ],
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/libexec/luci-app-sicnu-login.sh": [ "exec" ],
+				"/etc/init.d/luci-app-sicnu-login": [ "exec" ],
+				"/var/log/luci-app-sicnu-login.log": [ "read" ]
+			}
+		},
+		"write": {
+			"uci": [ "luci-app-sicnu-login" ],
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/libexec/luci-app-sicnu-login.sh": [ "exec" ],
+				"/etc/init.d/luci-app-sicnu-login": [ "exec" ]
+			}
+		}
+	}
+}
