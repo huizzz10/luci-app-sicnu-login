@@ -70,13 +70,19 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Collect packages
+        run: |
+          mkdir -p release
+          find dist -type f \( -name '*.apk' -o -name '*.ipk' \) -print -exec cp -v {} release/ \;
+          find release -type f | grep -q . || { echo "No packages found in dist"; exit 1; }
+
       - name: List packages
-        run: find dist -type f -ls
+        run: ls -l release
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.apk
-            dist/*.ipk
+            release/*.apk
+            release/*.ipk
           generate_release_notes: true
