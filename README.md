@@ -7,6 +7,7 @@
 - 在 LuCI 页面填写校园网账号、密码并启用
 - 后台守护进程定时检测 WAN 口在线状态（HTTP 204 或 ping）
 - 掉线时自动请求 ePortal 登录接口重新上线
+- 支持同时检测和登录多个 WAN 口，可自动发现 mwan3 中已启用的接口
 - 登录/掉线状态写入 `/var/log/luci-app-sicnu-login.log` 和系统日志
 - 页面提供「立即登录」按钮，可手动测试
 - 修改配置后无需重启路由器，守护进程每轮自动重读配置
@@ -106,6 +107,8 @@ ssh root@192.168.1.1 '
 config login 'main'
 	option enabled '1'
 	option interface 'wan'
+	option interfaces ''
+	option mwan3_auto '1'
 	option account '你的学号'
 	option password '你的密码'
 	option carrier 'ct'
@@ -122,6 +125,11 @@ config login 'main'
 
 注意：
 
+- `interfaces` 可填写多个逻辑 WAN 接口（空格或逗号分隔，如 `wan wanb`，
+  接口名与 `/etc/config/network`、`/etc/config/mwan3` 中一致）；填写后忽略单个
+  `interface` 字段，留空时沿用 `interface`（默认 `wan`）以兼容旧配置。
+- `mwan3_auto` 默认为 `1`：自动读取 `/etc/config/mwan3` 中 `enabled '1'` 且非 IPv6
+  的接口并合并到检测/登录列表，mwan3 的每个 WAN 口都会单独检测并各自发起登录。
 - `account` 只填学号即可，不需要手动加运营商后缀或 `,0,` 前缀。
 - `carrier` 用于切换运营商：`ct`（中国电信 `@ct`）、`cmcc`（中国移动 `@cmcc`）、
   `cucc`（中国联通 `@cucc`）、`custom`（自定义后缀，此时使用 `account_suffix`）。
@@ -140,6 +148,14 @@ config login 'main'
 '/etc/init.d/luci-app-sicnu-login' restart      # 修改配置后重启服务
 ```
 
+配置了多个 WAN 接口时，`login` 会依次向每个接口发起登录，`once` 会对每个接口
+分别检测并仅登录离线接口，`check` 会按行输出每个接口的状态（全部在线时退出码为 0）：
+
+```
+wan online
+wanb online
+```
+
 日志文件：`/var/log/luci-app-sicnu-login.log`（超过 64KB 自动保留最近 200 行），
 同时通过 `logger -t luci-app-sicnu-login` 写入系统日志。
 
@@ -150,6 +166,8 @@ config login 'main'
 - 确认 curl 存在：`which curl`
 - 若登录失败，检查 `portal_url`、`account_prefix`、`callback` 等是否与校园网 ePortal 一致
 - 修改 UCI 后执行 `'/etc/init.d/luci-app-sicnu-login' reload` 或在 LuCI 保存并应用
+- 配合 mwan3 时，确认 `/etc/config/mwan3` 中待启用的接口为 `option enabled '1'`
+  （IPv4），或在页面上手动填写“多 WAN 接口列表”
 
 ## 兼容性
 

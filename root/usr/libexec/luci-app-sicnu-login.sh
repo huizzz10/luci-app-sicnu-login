@@ -40,9 +40,88 @@ log_msg() {
 	fi
 }
 
+add_interface() {
+	local iface="$1"
+
+	[ -n "$iface" ] || return 0
+	case " $CFG_INTERFACES " in
+		*" $iface "*) ;;
+		*) CFG_INTERFACES="${CFG_INTERFACES:+$CFG_INTERFACES }$iface" ;;
+	esac
+}
+
+add_interfaces() {
+	local raw item
+
+	raw=$(printf '%s' "$1" | tr ',;' '  ')
+	for item in $raw; do
+		add_interface "$item"
+	done
+}
+
+MWAN3_FOUND=""
+_mwan3_iface_cb() {
+	local name="$1" enabled family
+
+	config_get_bool enabled "$name" enabled 1
+	[ "$enabled" = "1" ] || return 0
+
+	config_get family "$name" family ipv4
+	[ "$family" != "ipv6" ] || return 0
+
+	MWAN3_FOUND="${MWAN3_FOUND:+$MWAN3_FOUND }$name"
+}
+
+discover_mwan3() {
+	[ -f /etc/config/mwan3 ] || return 0
+
+	if command -v config_load >/dev/null 2>&1 && command -v config_foreach >/dev/null 2>&1; then
+		MWAN3_FOUND=""
+		config_load mwan3
+		config_foreach _mwan3_iface_cb interface
+		printf '%s' "$MWAN3_FOUND"
+		return 0
+	fi
+
+	awk '
+		function flush() {
+			if (insec && name != "" && enabled != "0" && family != "ipv6")
+				printf "%s ", name
+		}
+		/^[ \t]*config[ \t]+interface([ \t]|$)/ {
+			flush()
+			insec=1
+			name=$3
+			enabled="1"
+			family="ipv4"
+			gsub(/["\047]/, "", name)
+			next
+		}
+		/^[ \t]*config[ \t]/ {
+			flush()
+			insec=0
+			next
+		}
+		insec && /^[ \t]*option[ \t]+enabled[ \t]/ {
+			enabled=$3
+			gsub(/["\047]/, "", enabled)
+			next
+		}
+		insec && /^[ \t]*option[ \t]+family[ \t]/ {
+			family=$3
+			gsub(/["\047]/, "", family)
+			next
+		}
+		END { flush() }
+	' /etc/config/mwan3
+}
+
 load_config() {
 	CFG_ENABLED=1
 	CFG_INTERFACE=wan
+	CFG_INTERFACES_RAW=
+	CFG_INTERFACES=
+	CFG_MWAN3_AUTO=1
 	CFG_ACCOUNT=
 	CFG_PASSWORD=
 	CFG_CARRIER='ct'
@@ -60,6 +139,8 @@ load_config() {
 		config_load 'luci-app-sicnu-login'
 		config_get_bool CFG_ENABLED main enabled 1
 		config_get CFG_INTERFACE main interface wan
+		config_get CFG_INTERFACES_RAW main interfaces ''
+		config_get_bool CFG_MWAN3_AUTO main mwan3_auto 1
 		config_get CFG_ACCOUNT main account ''
 		config_get CFG_PASSWORD main password ''
 		config_get CFG_CARRIER main carrier ct
@@ -91,6 +172,20 @@ load_config() {
 	elif [ "$CFG_CHECK_INTERVAL" -gt 3600 ]; then
 		CFG_CHECK_INTERVAL=3600
 	fi
+
+	# Explicit "interfaces" takes precedence; otherwise keep legacy single "interface".
+	if [ -n "$CFG_INTERFACES_RAW" ]; then
+		add_interfaces "$CFG_INTERFACES_RAW"
+	else
+		add_interfaces "$CFG_INTERFACE"
+	fi
+
+	# With mwan3, automatically include all enabled IPv4 mwan3 interfaces.
+	if [ "$CFG_MWAN3_AUTO" = "1" ]; then
+		add_interfaces "$(discover_mwan3)"
+	fi
+
+	[ -n "$CFG_INTERFACES" ] || CFG_INTERFACES=wan
 }
 
 # Byte-wise URL encoding using only shell builtins (no od/awk dependency).
@@ -176,18 +271,25 @@ is_online() {
 	return 1
 }
 
-login() {
-	load_config
+interface_count() {
+	local n=0 iface
 
-	if [ -z "$CFG_ACCOUNT" ] || [ -z "$CFG_PASSWORD" ]; then
-		log_msg error "账号或密码未填写，无法登录"
-		printf '账号或密码未填写\n'
-		return 1
-	fi
+	for iface in $CFG_INTERFACES; do
+		n=$((n + 1))
+	done
+	printf '%s' "$n"
+}
 
+# Perform one login request through a specific logical WAN interface.
+# Config must already be loaded. The second argument controls whether the
+# interface name is included in the returned text (useful for multiple WANs).
+login_iface() {
+	local iface="$1"
+	local multi="$2"
 	local dev account_full account_suffix enc_account enc_password url resp snippet
 
-	dev=$(resolve_device "$CFG_INTERFACE")
+	dev=$(resolve_device "$iface")
+
 	case "$CFG_CARRIER" in
 		ct) account_suffix='@ct' ;;
 		cmcc) account_suffix='@cmcc' ;;
@@ -211,24 +313,56 @@ login() {
 	fi
 
 	if printf '%s' "$resp" | grep -Eq '"result"[[:space:]]*:[[:space:]]*("1"|1)([^0-9]|$)'; then
-		log_msg info "登录成功（接口 ${CFG_INTERFACE}/${dev}）"
-		printf '登录成功\n'
+		log_msg info "登录成功（接口 ${iface}/${dev}）"
+		if [ "$multi" = "1" ]; then
+			printf '登录成功（%s）\n' "$iface"
+		else
+			printf '登录成功\n'
+		fi
 		return 0
 	fi
 
 	snippet=$(printf '%s' "$resp" | tr '\r\n' ' ' | cut -c 1-200)
 	if [ -z "$snippet" ]; then
-		log_msg error "登录失败：接口无响应或网络不可达（接口 ${CFG_INTERFACE}/${dev}）"
-		printf '登录失败：接口无响应或网络不可达\n'
+		log_msg error "登录失败：接口无响应或网络不可达（接口 ${iface}/${dev}）"
+		if [ "$multi" = "1" ]; then
+			printf '登录失败（%s）：接口无响应或网络不可达\n' "$iface"
+		else
+			printf '登录失败：接口无响应或网络不可达\n'
+		fi
 	else
-		log_msg error "登录失败：${snippet}"
-		printf '登录失败：%s\n' "$snippet"
+		log_msg error "登录失败（接口 ${iface}/${dev}）：${snippet}"
+		if [ "$multi" = "1" ]; then
+			printf '登录失败（%s）：%s\n' "$iface" "$snippet"
+		else
+			printf '登录失败：%s\n' "$snippet"
+		fi
 	fi
 	return 1
 }
 
+login() {
+	local iface multi=0 all_ok=1
+
+	load_config
+
+	if [ -z "$CFG_ACCOUNT" ] || [ -z "$CFG_PASSWORD" ]; then
+		log_msg error "账号或密码未填写，无法登录"
+		printf '账号或密码未填写\n'
+		return 1
+	fi
+
+	[ "$(interface_count)" -gt 1 ] && multi=1
+
+	for iface in $CFG_INTERFACES; do
+		login_iface "$iface" "$multi" || all_ok=0
+	done
+
+	[ "$all_ok" = "1" ]
+}
+
 once() {
-	local dev
+	local iface dev multi=0 all_ok=1
 
 	load_config
 
@@ -238,32 +372,89 @@ once() {
 		return 1
 	fi
 
-	dev=$(resolve_device "$CFG_INTERFACE")
-	if is_online "$dev"; then
-		log_msg info "当前已在线，无需登录（接口 ${CFG_INTERFACE}/${dev}）"
-		printf '在线\n'
-		return 0
-	fi
+	[ "$(interface_count)" -gt 1 ] && multi=1
 
-	login
+	for iface in $CFG_INTERFACES; do
+		dev=$(resolve_device "$iface")
+		if is_online "$dev"; then
+			log_msg info "当前已在线，无需登录（接口 ${iface}/${dev}）"
+			if [ "$multi" = "1" ]; then
+				printf '在线（%s）\n' "$iface"
+			else
+				printf '在线\n'
+			fi
+		else
+			login_iface "$iface" "$multi" || all_ok=0
+		fi
+	done
+
+	[ "$all_ok" = "1" ]
 }
 
 check() {
-	local dev
+	local iface dev multi=0 all_ok=1
 
 	load_config
-	dev=$(resolve_device "$CFG_INTERFACE")
-	if is_online "$dev"; then
-		printf 'online\n'
-		return 0
+
+	[ "$(interface_count)" -gt 1 ] && multi=1
+
+	for iface in $CFG_INTERFACES; do
+		dev=$(resolve_device "$iface")
+		if is_online "$dev"; then
+			[ "$multi" = "1" ] && printf '%s online\n' "$iface"
+		else
+			all_ok=0
+			[ "$multi" = "1" ] && printf '%s offline\n' "$iface"
+		fi
+	done
+
+	if [ "$multi" = "0" ]; then
+		if [ "$all_ok" = "1" ]; then
+			printf 'online\n'
+		else
+			printf 'offline\n'
+		fi
 	fi
-	printf 'offline\n'
-	return 1
+
+	[ "$all_ok" = "1" ]
+}
+
+iface_key() {
+	printf '%s' "$1" | tr -c 'A-Za-z0-9_' '_'
+}
+
+STATE_DB=""
+state_get() {
+	local key="$1" rest="$STATE_DB" item
+
+	while [ -n "$rest" ]; do
+		item=${rest%%|*}
+		rest=${rest#*|}
+		case "$item" in
+			"$key="*) printf '%s' "${item#*=}"; return 0 ;;
+		esac
+	done
+	return 0
+}
+
+state_set() {
+	local key="$1" val="$2" rest="$STATE_DB" item new=""
+
+	while [ -n "$rest" ]; do
+		item=${rest%%|*}
+		rest=${rest#*|}
+		[ -n "$item" ] || continue
+		case "$item" in
+			"$key="*) ;;
+			*) new="${new}${item}|" ;;
+		esac
+	done
+	STATE_DB="${new}${key}=${val}|"
 }
 
 daemon() {
 	local last_state=""
-	local dev
+	local iface dev key st
 
 	while :; do
 		load_config
@@ -273,6 +464,7 @@ daemon() {
 				log_msg info "插件已禁用，等待启用"
 				last_state="disabled"
 			fi
+			STATE_DB=""
 			sleep 10
 			continue
 		fi
@@ -282,25 +474,30 @@ daemon() {
 				log_msg warning "账号或密码未填写，等待配置"
 				last_state="unconfigured"
 			fi
+			STATE_DB=""
 			sleep "$CFG_CHECK_INTERVAL"
 			continue
 		fi
 
-		dev=$(resolve_device "$CFG_INTERFACE")
+		for iface in $CFG_INTERFACES; do
+			dev=$(resolve_device "$iface")
+			key=$(iface_key "$iface")
+			st=$(state_get "$key")
 
-		if is_online "$dev"; then
-			if [ "$last_state" != "online" ]; then
-				log_msg info "网络在线（接口 ${CFG_INTERFACE}/${dev}）"
-				last_state="online"
-			fi
-		else
-			log_msg warning "检测到网络离线（接口 ${CFG_INTERFACE}/${dev}），尝试登录"
-			if login >/dev/null 2>&1; then
-				last_state="online"
+			if is_online "$dev"; then
+				if [ "$st" != "online" ]; then
+					log_msg info "网络在线（接口 ${iface}/${dev}）"
+					state_set "$key" online
+				fi
 			else
-				last_state="offline"
+				log_msg warning "检测到网络离线（接口 ${iface}/${dev}），尝试登录"
+				if login_iface "$iface" 0 >/dev/null 2>&1; then
+					state_set "$key" online
+				else
+					state_set "$key" offline
+				fi
 			fi
-		fi
+		done
 
 		sleep "$CFG_CHECK_INTERVAL"
 	done

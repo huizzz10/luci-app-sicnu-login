@@ -1,6 +1,8 @@
 config login 'main'
 	option enabled '1'
 	option interface 'wan'
+	option interfaces ''
+	option mwan3_auto '1'
 	option account ''
 	option password ''
 	option carrier 'ct'

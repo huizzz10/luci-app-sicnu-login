@@ -15,7 +15,7 @@ return view.extend({
 
 		m = new form.Map('luci-app-sicnu-login',
 			_('校园网自动登录'),
-			_('四川师范大学遂宁校区校园网 ePortal 自动检测并登录（v1.3.0）。'));
+			_('四川师范大学遂宁校区校园网 ePortal 自动检测并登录（v1.4.0，支持多 WAN / mwan3）。'));
 
 		s = m.section(form.NamedSection, 'main', 'login', _('登录设置'));
 		s.addremove = false;
@@ -29,10 +29,19 @@ return view.extend({
 		o.rmempty = false;
 		o.description = _('启用后后台守护进程会定时检测并在掉线时自动登录。');
 
-		o = s.taboption('basic', form.Value, 'interface', _('WAN 接口'));
+		o = s.taboption('basic', form.Value, 'interfaces', _('多 WAN 接口列表'));
+		o.placeholder = 'wan wan2 wan3';
+		o.description = _('可选，多个逻辑接口用空格或逗号分隔（与 mwan3 中的接口名一致，如 wan wanb）。填写后将忽略下方单个“WAN 接口”字段；留空则使用下方字段。');
+
+		o = s.taboption('basic', form.Flag, 'mwan3_auto', _('自动发现 mwan3 接口'));
+		o.default = '1';
+		o.rmempty = false;
+		o.description = _('自动读取 /etc/config/mwan3 中已启用的 IPv4 接口并加入检测/登录列表，配合 mwan3 多 WAN 使用。');
+
+		o = s.taboption('basic', form.Value, 'interface', _('WAN 接口（单个）'));
 		o.default = 'wan';
 		o.rmempty = false;
-		o.description = _('用于检测在线状态和发起登录的网络接口逻辑名，一般为 wan。');
+		o.description = _('兼容旧配置的单个网络接口逻辑名，一般为 wan；仅在上方“多 WAN 接口列表”留空时生效。');
 
 		o = s.taboption('basic', form.Value, 'account', _('账号'));
 		o.placeholder = '你的学号';
